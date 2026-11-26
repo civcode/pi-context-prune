@@ -32,6 +32,7 @@ pi-context-prune/
     ├── types.ts                   # Shared types, constants, and interfaces (including PruneOn modes)
     ├── config.ts                  # pi-extension-settings-tui schema, Global + Project persistence, v2->v3 migration
     ├── batch-capture.ts           # Capture turn results from events or session branch
+    ├── frontier.ts                # PruneFrontierTracker + pure trimBatchToPendingRange() filter
     ├── summarizer.ts              # LLM call that summarizes a CapturedBatch to markdown
     ├── indexer.ts                 # Runtime Map<toolCallId, ToolCallRecord> + session persistence
     ├── pruner.ts                  # Filter context event messages (removes summarized ToolResultMessages)
@@ -53,7 +54,7 @@ Wires all modules together and registers Pi event handlers:
 - **`syncToolActivation()`** — activates or deactivates the `context_prune` tool in the Pi active-tools list based on whether `enabled && pruneOn === "agentic-auto"`. Uses `pi.getActiveTools()` / `pi.setActiveTools()` (ExtensionAPI, not ExtensionContext).
 - **`session_start`** — checks `ctx.isProjectTrusted()`, loads effective config via `loadConfig({ cwd: ctx.cwd, trustedProject, persistMigration: true })` (migrating legacy v2.x settings in place), rebuilds the in-memory index, stats accumulator, and prune frontier via `hydrateFromSession(ctx)`, clears `pendingBatches`, updates the footer status widget, calls `syncToolActivation()`, and notifies the user of the loaded state if `showStartupNotice` is enabled.
 - **`session_tree`** — rebuilds the index and stats accumulator after branch navigation (pending batches and stats belong to the current branch).
-- **`turn_end`** — captures the batch (filtering out any `context_prune` tool call to avoid re-queuing agentic-auto housekeeping), pushes to `pendingBatches`. Behavior depends on `pruneOn` mode:
+- **`turn_end`** — resolves the live assistant message to a session-global turn index with `resolveSessionTurnIndex()` before applying the frontier filter, because Pi's event index resets each agent run. Filters out the pruner's own tool call, and queues only tool calls not already pending. Falls back to scanning the session branch when turn identity cannot be resolved. Behavior depends on `pruneOn` mode:
   - `every-turn`: flushes immediately with `delivery: "session"`.
   - `on-context-tag` / `on-demand` / `agent-message` / `agentic-auto`: queues and notifies the user of pending count and trigger.
 - **`tool_execution_end`** — when `event.toolName` is `context_checkpoint` (or the legacy `context_tag`) and mode is `on-context-tag`, calls `flushPending` with `delivery: "runtime"`.
@@ -111,6 +112,12 @@ Single source of truth for all interfaces and constants:
 - **`captureUnindexedBatchesFromSession(branch, indexer, excludeToolNames)`** — scans a session branch for all unsummarized tool results and groups them into `CapturedBatch` objects. Each batch is tagged with a `userTurnGroup` counter that increments on every `role: "user"` message encountered while walking the branch — all assistant turns between two consecutive user messages share the same `userTurnGroup`. This allows `groupBatchesByMode` to merge them later. **Important**: `getBranch()` returns `SessionEntry[]` (not `AgentMessage[]`). Each message entry is `{ type: "message", message: AgentMessage }`. The function unwraps `entry.message` before accessing `role`/`toolCallId`. Pi appends both the assistant message and individual tool results to the session as they arrive (not batched at `turn_end`), so mid-turn results ARE visible in the branch.
 - **`groupBatchesByMode(batches, mode)`** — applies the batching-mode grouping. `"turn"` returns batches unchanged (one summary per assistant turn). `"agent-message"` merges consecutive batches that share the same `userTurnGroup` into a single `CapturedBatch` (concat `toolCalls`, join `assistantText`, keep last `turnIndex`/`timestamp`). Batches without `userTurnGroup` (live `turn_end` path) are always passed through one-per-batch. Called in `flushPending` after frontier trimming and before `summarizeBatches`.
 - **`serializeBatchForSummarizer(batch)`** — renders a single `CapturedBatch` as plain text for the summarizer LLM. Includes `assistantText` as a header if present. Truncates individual result text at 2 000 chars to keep the summarizer prompt manageable.
+
+- **`resolveSessionTurnIndex(branch, { entryId?, message? })`** — maps a live turn to the session-global assistant-message index used by the history scanner, using entry ID, message identity, or tool-call IDs. Returns `null` when identity cannot be resolved; the handler then scans the branch.
+
+### `src/frontier.ts` — Prune frontier
+- **`PruneFrontierTracker`** — tracks and restores the last completed prune-attempt boundary (including skipped oversized summaries, but not operational failures).
+- **`trimBatchToPendingRange(batch, frontier, indexer)`** — pure frontier/index filter that expects session-global turn numbering, preserving the remaining calls in a partially processed turn.
 
 ### `src/summarizer.ts` — LLM summarization
 - **`summarizerThinkingOptions(config)`** — returns `{}` when `config.summarizerModel` is `null`; otherwise reads `config.summarizerModel.thinkingLevel`, returning `{ reasoningEffort: level === "off" ? undefined : level }`. Provider adapters translate `reasoningEffort` into the provider-specific field.
