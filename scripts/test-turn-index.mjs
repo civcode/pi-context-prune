@@ -829,7 +829,7 @@ test('stable defaults to one single-line proactive note per eligible turn, inclu
   const h = await startReminderTest({ ...agenticAuto, reminderMode: 'stable' });
   await runPrompt(h, 'one', [readTurn('first')]);
   const first = await visible(h);
-  const expected = n => `<pruner-note>Currently ${n} unpruned tool results. Call context_prune proactively after approximately 8–12 tool calls. Do not wait for a user reminder or for the entire task to finish. Ongoing work is not a reason to postpone pruning. Original tool outputs are preserved and can be recovered through context_tree_query. After pruning, resume the current task.</pruner-note>`;
+  const expected = n => `<pruner-note>Currently ${n} unpruned tool results. Call context_prune proactively after approximately 8–12 related tool calls or when a logical unit of work is complete. Do not wait for a user reminder. Original tool outputs remain preserved and can be recovered through context_tree_query. After pruning, resume the current task.</pruner-note>`;
   assert.equal(first.at(-1).content.at(-1).text, expected(1));
   await runPrompt(h, 'two', [[...readTurn('second'), ...readTurn('third')]]);
   const next = await visible(h);
@@ -859,6 +859,19 @@ test('version 2 notes still match ephemeral wording after switching to the proac
   const next = await visible(resumed);
   assert.deepEqual(next.slice(0, original.length), original);
   assert.match(next.at(-1).content.at(-1).text, /Currently 2 unpruned tool results/);
+});
+
+test('version 3 notes stay frozen when new stable notes use the revised wording', async () => {
+  const h = await startReminderTest({ ...agenticAuto, remindUnprunedCount: false });
+  await runPrompt(h, 'old', [readTurn('before')]);
+  h.session.appendCustomEntry('context-prune-reminder', { version: 3, toolCallId: 'before', count: 1 });
+  const resumed = await startReminderTest({ ...agenticAuto, reminderMode: 'stable' }, h.session);
+  const old = await visible(resumed);
+  assert.match(old.at(-1).content.at(-1).text, /Ongoing work is not a reason/);
+  await runPrompt(resumed, 'new', [readTurn('after')]);
+  const next = await visible(resumed);
+  assert.deepEqual(next.slice(0, old.length), old);
+  assert.match(next.at(-1).content.at(-1).text, /when a logical unit of work is complete/);
 });
 
 test('explicit interval 10 pins the tenth result across an actual JSONL reopen', async () => {

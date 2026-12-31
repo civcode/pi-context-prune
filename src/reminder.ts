@@ -65,7 +65,7 @@ export function annotateWithUnprunedCount(messages: any[], count: number): any[]
 }
 
 const REMINDER_TYPE = "context-prune-reminder";
-type Marker = { version: 3; toolCallId: string; count: number };
+type Marker = { version: 4; toolCallId: string; count: number };
 
 // Version the template so future wording changes need not rewrite old notes.
 // Store numbers and IDs only, never replay arbitrary session text as instructions.
@@ -73,8 +73,12 @@ function legacyStableText(count: number): string {
   return `<pruner-note>At this point ${count} tool results were pending. Call context_prune at the next safe task boundary before starting unrelated work. Ignore this reminder once that batch is handled.</pruner-note>`;
 }
 
-function proactiveStableText(count: number): string {
+function stableTextV3(count: number): string {
   return `<pruner-note>Currently ${count} unpruned tool results. Call context_prune proactively after approximately 8–12 tool calls. Do not wait for a user reminder or for the entire task to finish. Ongoing work is not a reason to postpone pruning. Original tool outputs are preserved and can be recovered through context_tree_query. After pruning, resume the current task.</pruner-note>`;
+}
+
+function proactiveStableText(count: number): string {
+  return `<pruner-note>Currently ${count} unpruned tool results. Call context_prune proactively after approximately 8–12 related tool calls or when a logical unit of work is complete. Do not wait for a user reminder. Original tool outputs remain preserved and can be recovered through context_tree_query. After pruning, resume the current task.</pruner-note>`;
 }
 
 export class StableReminders {
@@ -91,7 +95,8 @@ export class StableReminders {
       switch (data.version) {
         case 1: this.anchors.set(data.toolCallId, legacyStableText(data.count)); break;
         case 2: this.anchors.set(data.toolCallId, buildReminderText(data.count)); break;
-        case 3: this.anchors.set(data.toolCallId, proactiveStableText(data.count)); break;
+        case 3: this.anchors.set(data.toolCallId, stableTextV3(data.count)); break;
+        case 4: this.anchors.set(data.toolCallId, proactiveStableText(data.count)); break;
       }
     }
   }
@@ -120,7 +125,7 @@ export class StableReminders {
       if (since < interval) return;
     }
     const count = this.pending.size;
-    append(REMINDER_TYPE, { version: 3, toolCallId: anchor, count });
+    append(REMINDER_TYPE, { version: 4, toolCallId: anchor, count });
     this.anchors.set(anchor, proactiveStableText(count));
   }
 
