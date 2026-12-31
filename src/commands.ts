@@ -18,8 +18,7 @@ import { buildPruneTree, TreeBrowser } from "./tree-browser.js";
 import { normalizeSummaryToolCallRefs, unwrapSummaryForDisplay } from "./summary-refs.js";
 import type { ToolCallIndexer } from "./indexer.js";
 
-const SETTINGS_ROWS = 10;
-const SEARCH_ROWS = 2; // The model picker uses an input and a blank line.
+const MODEL_PICKER_OVERHEAD = 3; // Search input, blank line and scroll indicator.
 
 /**
  * Wraps a SettingsList with a border + title, delegating all input handling
@@ -34,6 +33,7 @@ class SettingsOverlay extends Container {
     title: string,
     private readonly settingsList: SettingsList,
     private readonly descriptions: string[],
+    private readonly settingCount: number,
   ) {
     super();
     this.addChild(new DynamicBorder());
@@ -52,9 +52,9 @@ class SettingsOverlay extends Container {
       for (const text of this.descriptions) {
         helpRows = Math.max(helpRows, wrapTextWithAnsi(text, helpWidth).length);
       }
-      // Two borders + title, list + scroll indicator, help with a blank line
+      // Two borders + title, one row per setting, help with a blank line
       // on either side, and the keyboard hint.
-      this.height = 3 + SETTINGS_ROWS + 1 + helpRows + 2 + 1;
+      this.height = 3 + this.settingCount + helpRows + 2 + 1;
     }
     const lines = super.render(width);
     if (lines.length < this.height) {
@@ -492,7 +492,7 @@ export function registerCommands(
                 ];
                 return new SettingsList(
                   modelItems,
-                  SETTINGS_ROWS - SEARCH_ROWS,
+                  Math.max(1, items.length - MODEL_PICKER_OVERHEAD),
                   getSettingsListTheme(),
                   (_id: string, newValue: string) => done(newValue),
                   () => done(undefined), // onCancel — ESC closes submenu, returns to parent
@@ -608,7 +608,7 @@ export function registerCommands(
 
           settingsList = new SettingsList(
             items,
-            SETTINGS_ROWS,
+            items.length,
             getSettingsListTheme(),
             onChange,
             () => closeSettingsOverlay(), // onCancel — close the custom overlay
@@ -637,7 +637,7 @@ export function registerCommands(
                 pruneStatusLineDescription({ ...config, showPruneStatusLine: false }),
                 ...availableModels.map(model => model.name || `${model.provider}/${model.id}`),
               ];
-              return new SettingsOverlay("pruner settings", settingsList, descriptions);
+              return new SettingsOverlay("pruner settings", settingsList, descriptions, items.length);
             },
             {
               overlay: true,

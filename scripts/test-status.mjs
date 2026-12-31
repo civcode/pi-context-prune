@@ -155,6 +155,7 @@ test('settings keep the frame and keyboard hint fixed while navigating, cycling 
   const render = width => overlay.render(width).map(line => line.replace(/\x1b\[[0-9;]*m/g, ''));
   for (const width of [60, 42, 60]) {
     const initial = render(width);
+    if (width === 60) assert.equal(initial.length, 23);
     const check = () => {
       const lines = render(width);
       assert.equal(lines.length, initial.length);
@@ -165,6 +166,11 @@ test('settings keep the frame and keyboard hint fixed while navigating, cycling 
     };
     for (let i = 0; i < 11; i++) {
       const text = check();
+      // The first and last options must stay on the same rows throughout navigation.
+      const lines = render(width);
+      assert.match(lines[2], /Enabled/);
+      assert.match(lines[12], /Batching mode/);
+      assert.doesNotMatch(text, /\(\d+\/11\)/);
       if (i === 2) assert.match(text, /standard Unicode icons/);
       if (i === 4) {
         for (let mode = 0; mode < 5; mode++) {
