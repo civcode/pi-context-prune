@@ -127,7 +127,7 @@ Maintains the runtime `Map<toolCallId, ToolCallRecord>` and handles session pers
 
 ### `src/reminder.ts` — Unpruned-count reminder (agentic-auto only)
 - **`countUnprunedToolCalls(messages, indexer)`** — walks `AssistantMessage` `toolCall` content blocks and counts those whose id is NOT in the indexer.
-- **`buildReminderText(count)`** — returns `<pruner-note>N unpruned tool call result(s) currently in context. Consider calling context_prune after a logical batch of 8–12 related tool calls.</pruner-note>`.
+- **`buildReminderText(count)`** — formats a count snapshot such as `<pruner-note>10 unpruned tool results.</pruner-note>`. Stable markers use version 5 and retain templates 1–4 for replay.
 - **`annotateWithUnprunedCount(messages, count)`** — if the last message is a `ToolResultMessage`, returns a shallow-cloned list with a `text` content block appended carrying the reminder. Otherwise returns `messages` unchanged. Wired from `index.ts`'s `context` handler, gated on `enabled && pruneOn === "agentic-auto" && remindUnprunedCount`. This legacy mode moves the reminder on each tool turn.
 - **`StableReminders`** records versioned markers at turn end and replays them by tool-call ID after filtering. The context hook never writes markers.
 
@@ -143,7 +143,7 @@ Registers the `context_prune` tool with Pi. The tool is **always registered** (s
 - Takes no parameters — calling it flushes all pending batches via `flushPending(ctx, { delivery: "runtime" })`.
 - Uses the tool `onUpdate` callback to stream compact live progress text into the running tool output box (e.g. `Context prune running… batch 2/4 · 1.2k chars received`).
 - Returns a typed `FlushResult` describing how many batches and tool calls were summarized, or a reason if the flush did not run (empty, already-flushing, stale-context, etc.).
-- Carries `promptSnippet` and `promptGuidelines` so the LLM is guided to call it after batches of 8–10 tool calls, not after every 2–3.
+- Tool metadata describes summarization and recovery. Timing guidance lives in `AGENTIC_AUTO_SYSTEM_PROMPT`.
 
 ### `src/tree-browser.ts` — `TreeBrowser` TUI component
 Provides a foldable interactive tree view of pruned tool calls, opened by `/pruner tree`.

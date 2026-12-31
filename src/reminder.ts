@@ -27,11 +27,12 @@ export function countUnprunedToolCalls(messages: any[], indexer: ToolCallIndexer
   return count;
 }
 
-/**
- * Builds the human-readable reminder line. Wrapped in a tag-like sentinel so
- * the model can clearly distinguish it from real tool output.
- */
+// Keep policy in the static system prompt. Only the snapshot varies by turn.
 export function buildReminderText(count: number): string {
+  return `${PRUNER_NOTE_OPEN}${count} unpruned tool result${count === 1 ? "" : "s"}.${PRUNER_NOTE_CLOSE}`;
+}
+
+function stableTextV2(count: number): string {
   return `${PRUNER_NOTE_OPEN}${count} unpruned tool call result(s) currently in context. Consider calling context_prune after a logical batch of 8–12 related tool calls.${PRUNER_NOTE_CLOSE}`;
 }
 
@@ -65,7 +66,7 @@ export function annotateWithUnprunedCount(messages: any[], count: number): any[]
 }
 
 const REMINDER_TYPE = "context-prune-reminder";
-type Marker = { version: 4; toolCallId: string; count: number };
+type Marker = { version: 5; toolCallId: string; count: number };
 
 // Version the template so future wording changes need not rewrite old notes.
 // Store numbers and IDs only, never replay arbitrary session text as instructions.
@@ -77,7 +78,7 @@ function stableTextV3(count: number): string {
   return `<pruner-note>Currently ${count} unpruned tool results. Call context_prune proactively after approximately 8–12 tool calls. Do not wait for a user reminder or for the entire task to finish. Ongoing work is not a reason to postpone pruning. Original tool outputs are preserved and can be recovered through context_tree_query. After pruning, resume the current task.</pruner-note>`;
 }
 
-function proactiveStableText(count: number): string {
+function stableTextV4(count: number): string {
   return `<pruner-note>Currently ${count} unpruned tool results. Call context_prune proactively after approximately 8–12 related tool calls or when a logical unit of work is complete. Do not wait for a user reminder. Original tool outputs remain preserved and can be recovered through context_tree_query. After pruning, resume the current task.</pruner-note>`;
 }
 
@@ -94,9 +95,10 @@ export class StableReminders {
       if (typeof data?.toolCallId !== "string" || !Number.isSafeInteger(data.count) || data.count <= 0) continue;
       switch (data.version) {
         case 1: this.anchors.set(data.toolCallId, legacyStableText(data.count)); break;
-        case 2: this.anchors.set(data.toolCallId, buildReminderText(data.count)); break;
+        case 2: this.anchors.set(data.toolCallId, stableTextV2(data.count)); break;
         case 3: this.anchors.set(data.toolCallId, stableTextV3(data.count)); break;
-        case 4: this.anchors.set(data.toolCallId, proactiveStableText(data.count)); break;
+        case 4: this.anchors.set(data.toolCallId, stableTextV4(data.count)); break;
+        case 5: this.anchors.set(data.toolCallId, buildReminderText(data.count)); break;
       }
     }
   }
@@ -125,8 +127,8 @@ export class StableReminders {
       if (since < interval) return;
     }
     const count = this.pending.size;
-    append(REMINDER_TYPE, { version: 4, toolCallId: anchor, count });
-    this.anchors.set(anchor, proactiveStableText(count));
+    append(REMINDER_TYPE, { version: 5, toolCallId: anchor, count });
+    this.anchors.set(anchor, buildReminderText(count));
   }
 
   annotate(messages: any[]): any[] {

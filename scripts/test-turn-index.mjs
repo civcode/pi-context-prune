@@ -769,6 +769,26 @@ const notes = messages => messages.filter(m => m.role === 'toolResult' &&
   m.content.some(block => block.text?.startsWith('<pruner-note>'))).map(m => m.toolCallId);
 const readTurn = id => [{ id, name: 'read' }];
 
+test('agentic policy is static, independent of reminders and absent outside enabled agentic auto', async () => {
+  const prompt = h => h.handlers.get('before_agent_start')({ systemPrompt: 'base' }, h.ctx);
+  const h = await startReminderTest(stable);
+  const before = await prompt(h);
+  assert.match(before.systemPrompt, /^base\n\n/);
+  assert.match(before.systemPrompt, /most recent.*<pruner-note>.*instead of estimating/);
+  assert.match(before.systemPrompt, /8–12 related tool calls/);
+  assert.match(before.systemPrompt, /context_tree_query/);
+  assert.doesNotMatch(before.systemPrompt, /Do NOT use it in the middle/);
+  const tool = h.tools.get('context_prune');
+  assert.doesNotMatch(JSON.stringify(tool), /8–10|only when context is getting large/);
+  await runPrompt(h, 'work', Array.from({ length: 14 }, (_, i) => readTurn('p' + i)));
+  assert.deepEqual(await prompt(h), before);
+  assert.equal(h.summarizerCallCount(), 0);
+  assert.deepEqual(await prompt(await startReminderTest({ ...stable, remindUnprunedCount: false })), before);
+  for (const settings of [{ ...stable, enabled: false }, { ...stable, pruneOn: 'on-demand' }]) {
+    assert.equal(await prompt(await startReminderTest(settings)), undefined);
+  }
+});
+
 test('stable reminder preserves the entire prior message prefix across turns and retries', async () => {
   const h = await startReminderTest();
   let previous = [];
@@ -780,7 +800,7 @@ test('stable reminder preserves the entire prior message prefix across turns and
     assert.deepEqual(await visible(h), next);
     previous = next;
   }
-  assert.match(JSON.stringify(previous), /Call context_prune proactively/);
+  assert.doesNotMatch(JSON.stringify(previous), /Call context_prune proactively/);
   assert.equal(h.session.getBranch().filter(e => e.customType === 'context-prune-reminder').length, 2);
   assert.equal(h.summarizerCallCount(), 0);
 });
@@ -825,11 +845,12 @@ test('old settings keep ephemeral reminders, disabled and non-agentic modes stay
   }
 });
 
-test('stable defaults to one single-line proactive note per eligible turn, including parallel results', async () => {
+test('stable defaults to one count-only note per eligible turn, including parallel results', async () => {
   const h = await startReminderTest({ ...agenticAuto, reminderMode: 'stable' });
   await runPrompt(h, 'one', [readTurn('first')]);
   const first = await visible(h);
-  const expected = n => `<pruner-note>Currently ${n} unpruned tool results. Call context_prune proactively after approximately 8–12 related tool calls or when a logical unit of work is complete. Do not wait for a user reminder. Original tool outputs remain preserved and can be recovered through context_tree_query. After pruning, resume the current task.</pruner-note>`;
+  const expected = n => `<pruner-note>${n} unpruned tool result${n === 1 ? '' : 's'}.</pruner-note>`;
+  assert.equal(h.session.getBranch().find(e => e.customType === 'context-prune-reminder').data.version, 5);
   assert.equal(first.at(-1).content.at(-1).text, expected(1));
   await runPrompt(h, 'two', [[...readTurn('second'), ...readTurn('third')]]);
   const next = await visible(h);
@@ -845,20 +866,21 @@ test('legacy stable markers retain their wording on resume', async () => {
   const resumed = await startReminderTest({ ...agenticAuto, reminderMode: 'stable' }, h.session);
   assert.match((await visible(resumed)).at(-1).content.at(-1).text, /At this point 1 tool results were pending/);
   await runPrompt(resumed, 'new', [readTurn('new')]);
-  assert.match((await visible(resumed)).at(-1).content.at(-1).text, /Currently 2 unpruned tool results/);
+  assert.equal((await visible(resumed)).at(-1).content.at(-1).text, '<pruner-note>2 unpruned tool results.</pruner-note>');
 });
 
-test('version 2 notes still match ephemeral wording after switching to the proactive template', async () => {
+test('ephemeral notes use counts while version 2 replays the original wording', async () => {
   const h = await startReminderTest(agenticAuto);
   await runPrompt(h, 'old', [readTurn('before')]);
   const original = await visible(h);
-  assert.match(original.at(-1).content.at(-1).text, /Consider calling context_prune/);
+  assert.equal(original.at(-1).content.at(-1).text, '<pruner-note>1 unpruned tool result.</pruner-note>');
+  original.at(-1).content.at(-1).text = '<pruner-note>1 unpruned tool call result(s) currently in context. Consider calling context_prune after a logical batch of 8–12 related tool calls.</pruner-note>';
   h.session.appendCustomEntry('context-prune-reminder', { version: 2, toolCallId: 'before', count: 1 });
   const resumed = await startReminderTest({ ...agenticAuto, reminderMode: 'stable' }, h.session);
   await runPrompt(resumed, 'new', [readTurn('after')]);
   const next = await visible(resumed);
   assert.deepEqual(next.slice(0, original.length), original);
-  assert.match(next.at(-1).content.at(-1).text, /Currently 2 unpruned tool results/);
+  assert.equal(next.at(-1).content.at(-1).text, '<pruner-note>2 unpruned tool results.</pruner-note>');
 });
 
 test('version 3 notes stay frozen when new stable notes use the revised wording', async () => {
@@ -871,7 +893,18 @@ test('version 3 notes stay frozen when new stable notes use the revised wording'
   await runPrompt(resumed, 'new', [readTurn('after')]);
   const next = await visible(resumed);
   assert.deepEqual(next.slice(0, old.length), old);
-  assert.match(next.at(-1).content.at(-1).text, /when a logical unit of work is complete/);
+  assert.match(next.at(-1).content.at(-1).text, /2 unpruned tool results/);
+});
+
+test('version 4 notes keep their exact text alongside new count-only notes', async () => {
+  const legacy = n => `<pruner-note>Currently ${n} unpruned tool results. Call context_prune proactively after approximately 8–12 related tool calls or when a logical unit of work is complete. Do not wait for a user reminder. Original tool outputs remain preserved and can be recovered through context_tree_query. After pruning, resume the current task.</pruner-note>`;
+  const h = await startReminderTest({ ...agenticAuto, remindUnprunedCount: false });
+  await runPrompt(h, 'old', [readTurn('before')]);
+  h.session.appendCustomEntry('context-prune-reminder', { version: 4, toolCallId: 'before', count: 1 });
+  const resumed = await startReminderTest({ ...stable, reminderInterval: 1 }, h.session);
+  await runPrompt(resumed, 'new', [readTurn('after')]);
+  const results = (await visible(resumed)).filter(m => m.role === 'toolResult');
+  assert.deepEqual(results.map(m => m.content.at(-1).text), [legacy(1), '<pruner-note>2 unpruned tool results.</pruner-note>']);
 });
 
 test('explicit interval 10 pins the tenth result across an actual JSONL reopen', async () => {
@@ -905,5 +938,5 @@ test('a mid-turn prune counts only results completed after the frontier', async 
   await runPrompt(h, 'next', [readTurn('p4')]);
   const messages = await visible(h);
   assert.deepEqual(notes(messages), ['p4']);
-  assert.match(messages.at(-1).content.at(-1).text, /Currently 2 unpruned tool results/);
+  assert.equal(messages.at(-1).content.at(-1).text, '<pruner-note>2 unpruned tool results.</pruner-note>');
 });

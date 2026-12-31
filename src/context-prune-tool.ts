@@ -44,14 +44,8 @@ export function registerContextPruneTool(
     label: "Prune Context",
     description:
       "Summarize and prune preceding tool-call results from context to reduce context size. " +
-      "Call this after completing a batch of 8–10 related tool calls to keep context lean. " +
-      "Pruned outputs can be recovered in full using the context_tree_query tool.",
+      "Recover original outputs with context_tree_query using the short refs in the summary.",
     promptSnippet: "Summarize and prune preceding tool-call results to reduce context size",
-    promptGuidelines: [
-      "Use after completing a batch of 8–10 related tool calls, not after every 2–3 calls.",
-      "Pruned outputs can be recovered in full using context_tree_query with the short refs from the summary.",
-      "Do NOT use this tool for trivial or single tool calls — only when context is getting large.",
-    ],
     parameters: Type.Object({}),
 
     async execute(_toolCallId, _params, signal, onUpdate, ctx) {
