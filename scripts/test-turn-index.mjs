@@ -780,7 +780,7 @@ test('stable reminder preserves the entire prior message prefix across turns and
     assert.deepEqual(await visible(h), next);
     previous = next;
   }
-  assert.match(JSON.stringify(previous), /Call context_prune/);
+  assert.match(JSON.stringify(previous), /Consider calling context_prune/);
   assert.equal(h.session.getBranch().filter(e => e.customType === 'context-prune-reminder').length, 2);
   assert.equal(h.summarizerCallCount(), 0);
 });
@@ -825,8 +825,31 @@ test('old settings keep ephemeral reminders, disabled and non-agentic modes stay
   }
 });
 
-test('default interval pins the tenth result across an actual JSONL reopen', async () => {
-  const settings = { ...agenticAuto, reminderMode: 'stable' };
+test('stable defaults to one upstream note per eligible turn, including parallel results', async () => {
+  const h = await startReminderTest({ ...agenticAuto, reminderMode: 'stable' });
+  await runPrompt(h, 'one', [readTurn('first')]);
+  const first = await visible(h);
+  const expected = n => `<pruner-note>${n} unpruned tool call result(s) currently in context. Consider calling context_prune after a logical batch of 8–12 related tool calls.</pruner-note>`;
+  assert.equal(first.at(-1).content.at(-1).text, expected(1));
+  await runPrompt(h, 'two', [[...readTurn('second'), ...readTurn('third')]]);
+  const next = await visible(h);
+  assert.deepEqual(next.slice(0, first.length), first);
+  assert.deepEqual(notes(next), ['first', 'third']);
+  assert.equal(next.at(-1).content.at(-1).text, expected(3));
+});
+
+test('legacy stable markers retain their wording on resume', async () => {
+  const h = await startReminderTest({ ...agenticAuto, remindUnprunedCount: false });
+  await runPrompt(h, 'old', [readTurn('old')]);
+  h.session.appendCustomEntry('context-prune-reminder', { version: 1, toolCallId: 'old', count: 1 });
+  const resumed = await startReminderTest({ ...agenticAuto, reminderMode: 'stable' }, h.session);
+  assert.match((await visible(resumed)).at(-1).content.at(-1).text, /At this point 1 tool results were pending/);
+  await runPrompt(resumed, 'new', [readTurn('new')]);
+  assert.match((await visible(resumed)).at(-1).content.at(-1).text, /2 unpruned tool call result/);
+});
+
+test('explicit interval 10 pins the tenth result across an actual JSONL reopen', async () => {
+  const settings = { ...agenticAuto, reminderMode: 'stable', reminderInterval: 10 };
   const dir = join(temp, 'sessions');
   mkdirSync(dir, { recursive: true });
   const h = await startReminderTest(settings, SessionManager.create(temp, dir));
@@ -856,5 +879,5 @@ test('a mid-turn prune counts only results completed after the frontier', async 
   await runPrompt(h, 'next', [readTurn('p4')]);
   const messages = await visible(h);
   assert.deepEqual(notes(messages), ['p4']);
-  assert.match(messages.at(-1).content.at(-1).text, /2 tool results/);
+  assert.match(messages.at(-1).content.at(-1).text, /2 unpruned tool call result/);
 });

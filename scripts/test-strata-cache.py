@@ -51,6 +51,7 @@ class TestMonitor(unittest.TestCase):
             self.assertEqual(monitor.mode_from(path), "unknown")
             for cfg, mode in [({"remindUnprunedCount": False}, "off"), ({}, "ephemeral"),
                               ({"enabled": False}, "disabled"), ({"pruneOn": "on-demand"}, "other"),
+                              ({"reminderMode": "stable"}, "stable-1"),
                               ({"reminderMode": "stable", "reminderInterval": 12}, "stable-12")]:
                 path.write_text(json.dumps({"enabled": True, **cfg}))
                 self.assertEqual(monitor.mode_from(path), mode)

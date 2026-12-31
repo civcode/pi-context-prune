@@ -205,7 +205,7 @@ export const DEFAULT_CONFIG: ContextPruneConfig = {
   pruneOn: "agentic-auto",
   remindUnprunedCount: true,
   reminderMode: "ephemeral",
-  reminderInterval: 10,
+  reminderInterval: 1,
   notifySkipped: true,
   batchingMode: "agent-message",
 };

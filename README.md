@@ -213,7 +213,7 @@ Config is stored in `~/.pi/agent/context-prune/settings.json` (global, project-i
   "pruneOn": "agentic-auto",
   "remindUnprunedCount": true,
   "reminderMode": "ephemeral",
-  "reminderInterval": 10,
+  "reminderInterval": 1,
   "batchingMode": "agent-message"
 }
 ```
@@ -230,7 +230,7 @@ Config is stored in `~/.pi/agent/context-prune/settings.json` (global, project-i
 | `pruneOn` | `"every-turn"`, `"on-context-tag"`, `"on-demand"`, `"agent-message"`, `"agentic-auto"` | `"agentic-auto"` |
 | `remindUnprunedCount` | `true` / `false` | `true` |
 | `reminderMode` | `ephemeral` / `stable` | `ephemeral` |
-| `reminderInterval` | positive integer | `10` |
+| `reminderInterval` | positive integer | `1` |
 | `notifySkipped` | `true` / `false` | `true` |
 | `batchingMode` | `"turn"` / `"agent-message"` | `"agent-message"` |
 
@@ -238,7 +238,7 @@ Config is stored in `~/.pi/agent/context-prune/settings.json` (global, project-i
 - `showPruneStatusCost: false` keeps status (mode, pending turns, summarizing) without token/cost details. Defaults to `true` for backward compatibility. Configure all three display modes in `/pruner settings` → **Prune status line**; `/pruner stats` always remains available.
 - `useNerdFontIcons: true` enables **[labs] Use Nerd Font icon**: uses Nerd Font scissors (`nf-fa-scissors`, U+F0C4) and turn (`nf-fa-refresh`, U+F021) glyphs. Off by default: uses standard Unicode `✂` and `↻`. Install/select a Nerd Font in your terminal before enabling; both footer and queued notices use the selected icons.
 - `showStartupNotice: true` shows the passive `pruner loaded — pruning ON/OFF | model: ...` info notice when a session starts. Turn it off if you want startup to stay quiet; manual command output and real errors still appear.
-- In `agentic-auto`, enable **Remind unpruned count** and choose **stable** to preserve previous tool text between prunes. With the default interval of 10, the extension asks the model to call `context_prune` at the next safe task boundary after 10 eligible results. The model can still decline. Parallel results trigger at most one note per turn and start a fresh interval.
+- In `agentic-auto`, enable **Remind unpruned count** and choose **stable** to preserve previous tool text between prunes. The default interval of 1 pins the upstream reminder to the last eligible result of each tool turn, including turns with parallel calls. The model still decides when to prune. Existing saved intervals remain in effect. To switch from 10, select **Stable reminder interval** → **1**.
 - Stable notes stay on their original result until the result leaves context. A branch-local custom entry stores the tool call ID, count and template version. Raw tool output stays unchanged. Changing the interval affects future notes. Switching modes or turning reminders off can change the prompt prefix once. Pruning itself and provider formatting can still invalidate caches.
 - Existing configurations keep **ephemeral** behavior, moving the note to the latest tool result. Set `remindUnprunedCount` to `false` to disable both modes without hiding the footer.
 - `notifySkipped: false` silences the "skipped pruning" warning shown when a summary would be larger than the raw tool output it replaces (pruning is skipped in that case; only the notification is suppressed).

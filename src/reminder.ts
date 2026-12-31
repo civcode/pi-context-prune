@@ -65,16 +65,16 @@ export function annotateWithUnprunedCount(messages: any[], count: number): any[]
 }
 
 const REMINDER_TYPE = "context-prune-reminder";
-type Marker = { version: 1; toolCallId: string; count: number };
+type Marker = { version: 2; toolCallId: string; count: number };
 
 // Version the template so future wording changes need not rewrite old notes.
 // Store numbers and IDs only, never replay arbitrary session text as instructions.
-function stableText(count: number): string {
+function legacyStableText(count: number): string {
   return `<pruner-note>At this point ${count} tool results were pending. Call context_prune at the next safe task boundary before starting unrelated work. Ignore this reminder once that batch is handled.</pruner-note>`;
 }
 
 export class StableReminders {
-  private readonly anchors = new Map<string, number>();
+  private readonly anchors = new Map<string, string>();
   private pending?: Set<string>;
 
   restore(branch: readonly any[]): void {
@@ -83,9 +83,9 @@ export class StableReminders {
     for (const entry of branch) {
       if (entry.type !== "custom" || entry.customType !== REMINDER_TYPE) continue;
       const data = entry.data;
-      if (data?.version === 1 && typeof data.toolCallId === "string" &&
+      if ((data?.version === 1 || data?.version === 2) && typeof data.toolCallId === "string" &&
           Number.isSafeInteger(data.count) && data.count > 0) {
-        this.anchors.set(data.toolCallId, data.count);
+        this.anchors.set(data.toolCallId, data.version === 1 ? legacyStableText(data.count) : buildReminderText(data.count));
       }
     }
   }
@@ -108,12 +108,14 @@ export class StableReminders {
 
     // Multiple results from one turn get at most one reminder. Count only
     // pending calls since the last surviving marker, even after a partial prune.
-    let since = 0;
-    for (const id of this.pending) since = this.anchors.has(id) ? 0 : since + 1;
-    if (since < interval) return;
+    if (interval > 1) {
+      let since = 0;
+      for (const id of this.pending) since = this.anchors.has(id) ? 0 : since + 1;
+      if (since < interval) return;
+    }
     const count = this.pending.size;
-    append(REMINDER_TYPE, { version: 1, toolCallId: anchor, count });
-    this.anchors.set(anchor, count);
+    append(REMINDER_TYPE, { version: 2, toolCallId: anchor, count });
+    this.anchors.set(anchor, buildReminderText(count));
   }
 
   annotate(messages: any[]): any[] {
@@ -121,9 +123,8 @@ export class StableReminders {
     let out = messages;
     for (const [i, msg] of messages.entries()) {
       if (msg.role !== "toolResult" || !Array.isArray(msg.content)) continue;
-      const count = this.anchors.get(msg.toolCallId);
-      if (!count) continue;
-      const text = stableText(count);
+      const text = this.anchors.get(msg.toolCallId);
+      if (!text) continue;
       if (msg.content.at(-1)?.text === text) continue;
       if (out === messages) out = messages.slice();
       out[i] = { ...msg, content: [...msg.content, { type: "text", text }] };

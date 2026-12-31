@@ -122,11 +122,11 @@ test('Nerd Font settings default off, reject invalid values, and persist both ch
   }
 });
 
-test('stable settings round-trip and invalid intervals default to ten', async () => {
+test('stable settings round-trip and invalid intervals default to one', async () => {
   for (const reminderInterval of [0, -1, 1.5, '5', null, undefined, Number.MAX_SAFE_INTEGER + 1]) {
     await saveConfig({ ...config, reminderInterval, reminderMode: 'unknown', remindUnprunedCount: false });
     const cfg = await loadConfig();
-    assert.equal(cfg.reminderInterval, 10);
+    assert.equal(cfg.reminderInterval, 1);
     assert.equal(cfg.reminderMode, 'ephemeral');
     assert.equal(cfg.remindUnprunedCount, false);
   }

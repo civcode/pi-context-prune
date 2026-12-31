@@ -244,7 +244,7 @@ Usage:
 
 Agentic-auto reminder:
   In agentic-auto, enable reminders in /pruner settings. Ephemeral annotates
-  the latest result. Stable pins a note every N pending results (default 10)
+  the latest result. Stable pins a note every N pending results (default 1)
   so subsequent tool turns preserve earlier text. The model decides when to prune.
 
 Batching mode:
@@ -524,7 +524,7 @@ export function registerCommands(
             {
               id: "reminderInterval",
               label: "Stable reminder interval",
-              values: [...new Set([5, 8, 10, 12, 15, 20, 30, config.reminderInterval])].sort((a, b) => a - b).map(String),
+              values: [...new Set([1, 5, 8, 10, 12, 15, 20, 30, config.reminderInterval])].sort((a, b) => a - b).map(String),
               currentValue: String(config.reminderInterval),
               description: "Pending tool results between stable reminders. A parallel turn receives at most one note.",
             },
@@ -676,7 +676,7 @@ export function registerCommands(
             ? `\n  --- summarizer ---\n  calls:       ${s.callCount}\n  input:       ${formatTokens(s.totalInputTokens)} tokens\n  output:      ${formatTokens(s.totalOutputTokens)} tokens\n  cost:        ${formatCost(s.totalCost)}`
             : "\n  (no summarizer calls yet)";
           ctx.ui.notify(
-            `pruner status:\n  enabled:  ${cfg.enabled}\n  model:    ${cfg.summarizerModel}\n  thinking: ${summarizerThinkingLabel(cfg.summarizerThinking)} (${cfg.summarizerThinking})\n  trigger:  ${mode}\n  batching: ${batchingModeLabel(cfg.batchingMode)} (${cfg.batchingMode})\n  status:   ${pruneStatusLineLabel(cfg)}\n  icons:    ${cfg.useNerdFontIcons ? "Nerd Font (labs)" : "Unicode"}\n  startup:  ${cfg.showStartupNotice ? "on" : "off"}\n  remind:   ${cfg.remindUnprunedCount ? (cfg.reminderMode === "stable" ? `on, stable every ${cfg.reminderInterval} results` : "on, ephemeral") : "off"} (agentic-auto only)${statsLine}`,
+            `pruner status:\n  enabled:  ${cfg.enabled}\n  model:    ${cfg.summarizerModel}\n  thinking: ${summarizerThinkingLabel(cfg.summarizerThinking)} (${cfg.summarizerThinking})\n  trigger:  ${mode}\n  batching: ${batchingModeLabel(cfg.batchingMode)} (${cfg.batchingMode})\n  status:   ${pruneStatusLineLabel(cfg)}\n  icons:    ${cfg.useNerdFontIcons ? "Nerd Font (labs)" : "Unicode"}\n  startup:  ${cfg.showStartupNotice ? "on" : "off"}\n  remind:   ${cfg.remindUnprunedCount ? (cfg.reminderMode === "stable" ? (cfg.reminderInterval === 1 ? "on, stable every eligible turn" : `on, stable every ${cfg.reminderInterval} results`) : "on, ephemeral") : "off"} (agentic-auto only)${statsLine}`,
           );
           break;
         }

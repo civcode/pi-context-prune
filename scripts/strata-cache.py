@@ -31,8 +31,8 @@ def mode_from(path):
         if cfg.get("remindUnprunedCount") is False:
             return "off"
         if cfg.get("reminderMode") == "stable":
-            n = cfg.get("reminderInterval", 10)
-            return "stable-" + str(n if type(n) is int and n > 0 else 10)
+            n = cfg.get("reminderInterval", 1)
+            return "stable-" + str(n if type(n) is int and n > 0 else 1)
         return "ephemeral"
     except (OSError, ValueError):
         return "unknown"
