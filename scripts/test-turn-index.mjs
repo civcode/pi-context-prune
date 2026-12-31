@@ -748,3 +748,113 @@ process.on('exit', () => {
   else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
   rmSync(temp, { recursive: true, force: true });
 });
+
+const stable = { ...agenticAuto, reminderMode: 'stable', reminderInterval: 2 };
+async function startReminderTest(settings = stable, session) {
+  const h = createHarness(settings, session);
+  await h.handlers.get('session_start')({}, h.ctx);
+  return h;
+}
+
+async function visible(h) {
+  const raw = h.session.getBranch().filter(e => e.type === 'message').map(e => e.message);
+  const snapshot = JSON.stringify(raw);
+  const result = await h.handlers.get('context')({ messages: raw }, h.ctx);
+  assert.equal(JSON.stringify(raw), snapshot, 'must leave raw messages untouched');
+  assert.ok(!snapshot.includes('<pruner-note>'));
+  return result?.messages ?? raw;
+}
+
+const notes = messages => messages.filter(m => m.role === 'toolResult' &&
+  m.content.some(block => block.text?.startsWith('<pruner-note>'))).map(m => m.toolCallId);
+const readTurn = id => [{ id, name: 'read' }];
+
+test('stable reminder preserves the entire prior message prefix across turns and retries', async () => {
+  const h = await startReminderTest();
+  let previous = [];
+  for (let n = 1; n <= 5; n++) {
+    await runPrompt(h, 'step', [readTurn('r' + n)]);
+    const next = await visible(h);
+    assert.equal(JSON.stringify(next.slice(0, previous.length)), JSON.stringify(previous));
+    assert.deepEqual(notes(next), ['r2', 'r4'].slice(0, Math.floor(n / 2)));
+    assert.deepEqual(await visible(h), next);
+    previous = next;
+  }
+  assert.match(JSON.stringify(previous), /Call context_prune/);
+  assert.equal(h.session.getBranch().filter(e => e.customType === 'context-prune-reminder').length, 2);
+  assert.equal(h.summarizerCallCount(), 0);
+});
+
+test('stable reminders survive reload, stay branch-local and restart after a prune', async () => {
+  const h = await startReminderTest();
+  await runPrompt(h, 'first', [readTurn('a')]);
+  const forkAt = h.session.getLeafId();
+  const resumed = await startReminderTest(stable, h.session);
+  await runPrompt(resumed, 'second', [readTurn('b')]);
+  const before = await visible(resumed);
+  assert.deepEqual(notes(before), ['b']);
+  const next = await startReminderTest({ ...stable, reminderInterval: 3 }, h.session);
+  assert.deepEqual(await visible(next), before);
+  await prune(next);
+  await runPrompt(next, 'fresh', [readTurn('c'), readTurn('d')]);
+  assert.deepEqual(notes(await visible(next)), []);
+  await runPrompt(next, 'third', [readTurn('e')]);
+  assert.deepEqual(notes(await visible(next)), ['e']);
+  h.session.branch(forkAt);
+  await next.handlers.get('session_tree')({}, next.ctx);
+  await runPrompt(next, 'branch', [readTurn('b')]);
+  assert.deepEqual(notes(await visible(next)), []);
+});
+
+test('parallel threshold crossings coalesce and housekeeping does not count', async () => {
+  const h = await startReminderTest();
+  await runPrompt(h, 'parallel', [['a','b','c','d'].map(id => ({ id, name: 'read' }))]);
+  assert.deepEqual(notes(await visible(h)), ['d']);
+  await runPrompt(h, 'control', [[{ id: 'control', name: 'context_prune' }], readTurn('e')]);
+  assert.deepEqual(notes(await visible(h)), ['d']);
+  await runPrompt(h, 'next', [readTurn('f')]);
+  assert.deepEqual(notes(await visible(h)), ['d','f']);
+});
+
+test('old settings keep ephemeral reminders, disabled and non-agentic modes stay quiet', async () => {
+  for (const settings of [agenticAuto, { ...stable, remindUnprunedCount: false }, { ...stable, pruneOn: 'on-demand' }]) {
+    const h = await startReminderTest(settings);
+    await runPrompt(h, 'test', [readTurn('x'), readTurn('y'), readTurn('z')]);
+    assert.deepEqual(notes(await visible(h)), settings === agenticAuto ? ['z'] : []);
+    assert.ok(!h.session.getBranch().some(e => e.customType === 'context-prune-reminder'));
+  }
+});
+
+test('default interval pins the tenth result across an actual JSONL reopen', async () => {
+  const settings = { ...agenticAuto, reminderMode: 'stable' };
+  const dir = join(temp, 'sessions');
+  mkdirSync(dir, { recursive: true });
+  const h = await startReminderTest(settings, SessionManager.create(temp, dir));
+  await runPrompt(h, 'test', Array.from({ length: 9 }, (_, i) => readTurn('disk' + i)));
+  assert.deepEqual(notes(await visible(h)), []);
+  await runPrompt(h, 'threshold', [readTurn('tenth')]);
+  const before = await visible(h);
+  assert.deepEqual(notes(before), ['tenth']);
+  const reopened = await startReminderTest(settings, SessionManager.open(h.session.getSessionFile()));
+  assert.deepEqual(await visible(reopened), before);
+  await runPrompt(reopened, 'continue', [readTurn('eleventh')]);
+  assert.deepEqual(notes(await visible(reopened)), ['tenth']);
+});
+
+test('a mid-turn prune counts only results completed after the frontier', async () => {
+  const h = await startReminderTest(stable);
+  const calls = ['p1', 'p2', 'p3'].map(id => ({ id, name: 'read' }));
+  const message = assistantMessage('partial', calls);
+  const toolResults = calls.map(toolResultMessage);
+  h.session.appendMessage(message);
+  h.session.appendMessage(toolResults[0]);
+  h.session.appendMessage(toolResults[1]);
+  assert.equal((await prune(h)).toolCallCount, 2);
+  h.session.appendMessage(toolResults[2]);
+  await h.handlers.get('turn_end')({ message, toolResults, turnIndex: 0 }, h.ctx);
+  assert.deepEqual(notes(await visible(h)), []);
+  await runPrompt(h, 'next', [readTurn('p4')]);
+  const messages = await visible(h);
+  assert.deepEqual(notes(messages), ['p4']);
+  assert.match(messages.at(-1).content.at(-1).text, /2 tool results/);
+});

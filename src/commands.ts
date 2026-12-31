@@ -166,11 +166,9 @@ function batchingModeDescription(mode: ContextPruneConfig["batchingMode"]): stri
 }
 
 function remindUnprunedCountDescription(config: ContextPruneConfig): string {
-  const base = config.remindUnprunedCount ? "ON" : "OFF";
-  if (config.pruneOn === "agentic-auto") {
-    return `Inject a small <pruner-note> reminder before each LLM call telling the model how many unpruned tool calls are in context. Currently ${base}. Only active in agentic-auto mode.`;
-  }
-  return `Inject a small <pruner-note> reminder before each LLM call. Currently ${base}, but has NO effect in '${config.pruneOn}' mode — only honored when prune trigger is 'agentic-auto'.`;
+  return config.pruneOn === "agentic-auto"
+    ? "Send model-visible pruning reminders. The footer and pending notices are independent."
+    : "Reminders only apply to agentic-auto mode.";
 }
 
 function pruneStatusLineLabel(config: ContextPruneConfig): string {
@@ -216,11 +214,9 @@ Usage:
   /pruner help                             Show this help
 
 Agentic-auto reminder:
-  When prune-on is 'agentic-auto' and remindUnprunedCount is true (default), the
-  extension appends a tiny <pruner-note> line to the last toolResult before each
-  LLM call telling the model how many unpruned tool calls have piled up. This
-  helps the LLM decide when to call context_prune. Toggle via /pruner settings.
-  This setting has no effect in any other prune-on mode.
+  In agentic-auto, enable reminders in /pruner settings. Ephemeral annotates
+  the latest result. Stable pins a note every N pending results (default 10)
+  so subsequent tool turns preserve earlier text. The model decides when to prune.
 
 Batching mode:
   - turn: each assistant turn that used tools gets its own summary block. Small and granular, but intended mainly for debugging / inspection.
@@ -490,6 +486,20 @@ export function registerCommands(
               description: remindUnprunedCountDescription(config),
             },
             {
+              id: "reminderMode",
+              label: "Reminder mode",
+              values: ["ephemeral", "stable"],
+              currentValue: config.reminderMode,
+              description: "Stable keeps each note on its original result. Ephemeral moves it to the latest result.",
+            },
+            {
+              id: "reminderInterval",
+              label: "Stable reminder interval",
+              values: [...new Set([5, 8, 10, 12, 15, 20, 30, config.reminderInterval])].sort((a, b) => a - b).map(String),
+              currentValue: String(config.reminderInterval),
+              description: "Pending tool results between stable reminders. A parallel turn receives at most one note.",
+            },
+            {
               id: "batchingMode",
               label: "Batching mode",
               values: BATCHING_MODES.map((m) => m.value),
@@ -548,6 +558,10 @@ export function registerCommands(
               if (pruneTriggerItem) {
                 pruneTriggerItem.description = pruneTriggerDescription(newConfig.pruneOn);
               }
+            } else if (id === "reminderMode") {
+              newConfig.reminderMode = newValue as ContextPruneConfig["reminderMode"];
+            } else if (id === "reminderInterval") {
+              newConfig.reminderInterval = Number(newValue);
             } else if (id === "batchingMode") {
               newConfig.batchingMode = newValue as ContextPruneConfig["batchingMode"];
               const batchingItem = items.find((item) => item.id === "batchingMode");
@@ -618,7 +632,7 @@ export function registerCommands(
             ? `\n  --- summarizer ---\n  calls:       ${s.callCount}\n  input:       ${formatTokens(s.totalInputTokens)} tokens\n  output:      ${formatTokens(s.totalOutputTokens)} tokens\n  cost:        ${formatCost(s.totalCost)}`
             : "\n  (no summarizer calls yet)";
           ctx.ui.notify(
-            `pruner status:\n  enabled:  ${cfg.enabled}\n  model:    ${cfg.summarizerModel}\n  thinking: ${summarizerThinkingLabel(cfg.summarizerThinking)} (${cfg.summarizerThinking})\n  trigger:  ${mode}\n  batching: ${batchingModeLabel(cfg.batchingMode)} (${cfg.batchingMode})\n  status:   ${pruneStatusLineLabel(cfg)}\n  icons:    ${cfg.useNerdFontIcons ? "Nerd Font (labs)" : "Unicode"}\n  startup:  ${cfg.showStartupNotice ? "on" : "off"}\n  remind:   ${cfg.remindUnprunedCount ? "on" : "off"} (agentic-auto only)${statsLine}`,
+            `pruner status:\n  enabled:  ${cfg.enabled}\n  model:    ${cfg.summarizerModel}\n  thinking: ${summarizerThinkingLabel(cfg.summarizerThinking)} (${cfg.summarizerThinking})\n  trigger:  ${mode}\n  batching: ${batchingModeLabel(cfg.batchingMode)} (${cfg.batchingMode})\n  status:   ${pruneStatusLineLabel(cfg)}\n  icons:    ${cfg.useNerdFontIcons ? "Nerd Font (labs)" : "Unicode"}\n  startup:  ${cfg.showStartupNotice ? "on" : "off"}\n  remind:   ${cfg.remindUnprunedCount ? (cfg.reminderMode === "stable" ? `on, stable every ${cfg.reminderInterval} results` : "on, ephemeral") : "off"} (agentic-auto only)${statsLine}`,
           );
           break;
         }

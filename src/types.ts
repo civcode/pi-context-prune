@@ -176,14 +176,10 @@ export interface ContextPruneConfig {
   summarizerThinking: SummarizerThinking;
   /** When to trigger summarization and pruning */
   pruneOn: PruneOn;
-  /**
-   * Whether to inject a small ephemeral reminder before each LLM call
-   * telling the model how many unpruned tool-call results have piled up.
-   * Only honored when `enabled && pruneOn === "agentic-auto"`. In all other
-   * modes this flag is a no-op (the reminder is meant to nudge the LLM to
-   * call `context_prune` at a sensible cadence).
-   */
+  /** Enable agentic-auto reminders. The original behavior remains selectable. */
   remindUnprunedCount: boolean;
+  reminderMode: "ephemeral" | "stable";
+  reminderInterval: number;
   /**
    * Whether to show a warning notification when pruning is skipped because the
    * generated summary would be larger than the raw tool output it replaces.
@@ -208,6 +204,8 @@ export const DEFAULT_CONFIG: ContextPruneConfig = {
   summarizerThinking: "default",
   pruneOn: "agentic-auto",
   remindUnprunedCount: true,
+  reminderMode: "ephemeral",
+  reminderInterval: 10,
   notifySkipped: true,
   batchingMode: "agent-message",
 };

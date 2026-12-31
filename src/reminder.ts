@@ -1,28 +1,6 @@
-/**
- * Unpruned tool-call count reminder.
- *
- * Used only in `agentic-auto` mode. Before each LLM call, computes how many
- * tool-call results in the current message list have NOT yet been summarized
- * (i.e. assistant `toolCall` blocks whose `toolCallId` is not in the indexer)
- * and appends a tiny `<pruner-note>` line to the last `ToolResultMessage`'s
- * content. The note nudges the model to call the `context_prune` tool at a
- * sensible cadence.
- *
- * Why annotate the last toolResult instead of injecting a new message:
- *   - Preserves user/assistant/toolResult role alternation. A synthetic
- *     appended message would break the alternation mid-loop and some
- *     providers reject it.
- *   - Keeps prompt-cache prefix hits — only the very last message's text
- *     changes per turn. The static prefix (system prompt, tools, earlier
- *     turns) stays cache-hot.
- *   - The model naturally reads the most recent tool result before its next
- *     decision, so the note is seen at exactly the right moment.
- *
- * The annotator only fires when the last message is a `ToolResultMessage`.
- * At loop boundaries (last message is a user message or a final assistant
- * text response) the reminder is irrelevant and skipped.
- */
-
+// Ephemeral mode replaces the previous note at every tool turn. Stable mode
+// replays frozen annotations so that older tool results stay byte-identical.
+import type { CapturedBatch } from "./types.js";
 import type { ToolCallIndexer } from "./indexer.js";
 
 const PRUNER_NOTE_OPEN = "<pruner-note>";
@@ -84,4 +62,72 @@ export function annotateWithUnprunedCount(messages: any[], count: number): any[]
   const out = messages.slice();
   out[lastIndex] = clonedLast;
   return out;
+}
+
+const REMINDER_TYPE = "context-prune-reminder";
+type Marker = { version: 1; toolCallId: string; count: number };
+
+// Version the template so future wording changes need not rewrite old notes.
+// Store numbers and IDs only, never replay arbitrary session text as instructions.
+function stableText(count: number): string {
+  return `<pruner-note>At this point ${count} tool results were pending. Call context_prune at the next safe task boundary before starting unrelated work. Ignore this reminder once that batch is handled.</pruner-note>`;
+}
+
+export class StableReminders {
+  private readonly anchors = new Map<string, number>();
+  private pending?: Set<string>;
+
+  restore(branch: readonly any[]): void {
+    this.anchors.clear();
+    this.resetPending();
+    for (const entry of branch) {
+      if (entry.type !== "custom" || entry.customType !== REMINDER_TYPE) continue;
+      const data = entry.data;
+      if (data?.version === 1 && typeof data.toolCallId === "string" &&
+          Number.isSafeInteger(data.count) && data.count > 0) {
+        this.anchors.set(data.toolCallId, data.count);
+      }
+    }
+  }
+
+  resetPending(): void {
+    this.pending = undefined;
+  }
+
+  record(results: readonly { toolCallId: string }[], queued: ReadonlySet<string>, interval: number,
+         recover: () => CapturedBatch[], append: (type: string, marker: Marker) => void): void {
+    // Reconcile partial prunes and restarts once, using the same frontier as flushPending.
+    this.pending ??= new Set(recover().flatMap(batch => batch.toolCalls.map(tc => tc.toolCallId)));
+    let anchor: string | undefined;
+    for (const { toolCallId } of results) {
+      if (!queued.has(toolCallId)) continue;
+      this.pending.add(toolCallId);
+      anchor = toolCallId;
+    }
+    if (!anchor || this.anchors.has(anchor)) return;
+
+    // Multiple results from one turn get at most one reminder. Count only
+    // pending calls since the last surviving marker, even after a partial prune.
+    let since = 0;
+    for (const id of this.pending) since = this.anchors.has(id) ? 0 : since + 1;
+    if (since < interval) return;
+    const count = this.pending.size;
+    append(REMINDER_TYPE, { version: 1, toolCallId: anchor, count });
+    this.anchors.set(anchor, count);
+  }
+
+  annotate(messages: any[]): any[] {
+    if (!this.anchors.size) return messages;
+    let out = messages;
+    for (const [i, msg] of messages.entries()) {
+      if (msg.role !== "toolResult" || !Array.isArray(msg.content)) continue;
+      const count = this.anchors.get(msg.toolCallId);
+      if (!count) continue;
+      const text = stableText(count);
+      if (msg.content.at(-1)?.text === text) continue;
+      if (out === messages) out = messages.slice();
+      out[i] = { ...msg, content: [...msg.content, { type: "text", text }] };
+    }
+    return out;
+  }
 }

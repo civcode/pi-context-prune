@@ -48,6 +48,9 @@ export async function loadConfig(): Promise<ContextPruneConfig> {
         typeof merged.remindUnprunedCount === "boolean"
           ? merged.remindUnprunedCount
           : DEFAULT_CONFIG.remindUnprunedCount,
+      reminderMode: merged.reminderMode === "stable" ? "stable" : DEFAULT_CONFIG.reminderMode,
+      reminderInterval: Number.isSafeInteger(merged.reminderInterval) && merged.reminderInterval > 0
+        ? merged.reminderInterval : DEFAULT_CONFIG.reminderInterval,
       notifySkipped:
         typeof merged.notifySkipped === "boolean" ? merged.notifySkipped : DEFAULT_CONFIG.notifySkipped,
     };

@@ -19,7 +19,7 @@ import { captureBatch, captureUnindexedBatchesFromSession, groupBatchesByMode, r
 import { summarizeBatch, summarizeBatches } from "./src/summarizer.js";
 import { ToolCallIndexer } from "./src/indexer.js";
 import { pruneMessages } from "./src/pruner.js";
-import { annotateWithUnprunedCount, countUnprunedToolCalls } from "./src/reminder.js";
+import { StableReminders, annotateWithUnprunedCount, countUnprunedToolCalls } from "./src/reminder.js";
 import { registerQueryTool } from "./src/query-tool.js";
 import { registerCommands, setPruneStatusWidget, pruneStatusText, pendingTurnsText } from "./src/commands.js";
 import { formatSummaryToolCallRefs, makeSummaryDetails, wrapSummaryForContext } from "./src/summary-refs.js";
@@ -58,11 +58,13 @@ export default function (pi: ExtensionAPI) {
   // session_start normally does this, but another extension's session_start handler
   // may trigger an agent turn before ours has run (load order), so the context hook
   // hydrates on demand as a fallback — otherwise that turn would go out unpruned.
+  const reminders = new StableReminders();
   let hydrated = false;
   const hydrateFromSession = (ctx: ExtensionContext) => {
     indexer.reconstructFromSession(ctx);
     statsAccum.reconstructFromSession(ctx);
     frontier.reconstructFromSession(ctx);
+    reminders.restore(ctx.sessionManager.getBranch());
     hydrated = true;
   };
 
@@ -361,6 +363,7 @@ export default function (pi: ExtensionAPI) {
           frontier.advance(frontierSnapshot);
           appendEntry(CUSTOM_TYPE_FRONTIER, frontierSnapshot);
         }
+        reminders.resetPending();
       } catch (err) {
         return { ok: false, reason: isStaleContextError(err) ? "stale-context" : "failed", error: errorMessage(err) };
       }
@@ -458,7 +461,10 @@ export default function (pi: ExtensionAPI) {
 
   // ── turn_end: capture batch, flush immediately or queue ──────────────────
   pi.on("turn_end", async (event, ctx) => {
-    if (!currentConfig.value.enabled) return;
+    const cfg = currentConfig.value;
+    const stable = cfg.enabled && cfg.pruneOn === "agentic-auto" && cfg.remindUnprunedCount && cfg.reminderMode === "stable";
+    if (!stable) reminders.resetPending();
+    if (!cfg.enabled) return;
 
     const hasToolResults = event.toolResults && event.toolResults.length > 0;
 
@@ -513,6 +519,16 @@ export default function (pi: ExtensionAPI) {
       if (queuePendingBatch(batch)) queued++;
     }
     if (queued === 0) return;
+
+    if (stable) {
+      // Only a newly completed result may receive a new note. Never backfill
+      // earlier results just because a session was restored or settings changed.
+      reminders.record(
+        event.toolResults, queuedToolCallIds, cfg.reminderInterval,
+        () => capturePendingBatches(ctx),
+        (type, data) => pi.appendEntry(type, data),
+      );
+    }
 
     if (currentConfig.value.pruneOn === "every-turn") {
       await flushPending(ctx, { delivery: "session" });
@@ -593,21 +609,14 @@ export default function (pi: ExtensionAPI) {
       }
     }
 
-    // Append a small `<pruner-note>` to the last toolResult telling the model
-    // how many unpruned tool calls are sitting in context. Only active in
-    // agentic-auto mode (where the LLM itself decides when to call
-    // context_prune) and only when the user has the reminder enabled.
-    if (
-      currentConfig.value.pruneOn === "agentic-auto" &&
-      currentConfig.value.remindUnprunedCount
-    ) {
-      const count = countUnprunedToolCalls(messages, indexer);
-      if (count > 0) {
-        const annotated = annotateWithUnprunedCount(messages, count);
-        if (annotated !== messages) {
-          messages = annotated;
-          changed = true;
-        }
+    const cfg = currentConfig.value;
+    if (cfg.pruneOn === "agentic-auto" && cfg.remindUnprunedCount) {
+      const annotated = cfg.reminderMode === "stable"
+        ? reminders.annotate(messages)
+        : annotateWithUnprunedCount(messages, countUnprunedToolCalls(messages, indexer));
+      if (annotated !== messages) {
+        messages = annotated;
+        changed = true;
       }
     }
 
