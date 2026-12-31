@@ -12,11 +12,14 @@ import {
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { saveConfig } from "./config.js";
 import { formatTokens, formatCost, formatCharProgress } from "./stats.js";
-import { Container, Text, SettingsList, type SettingItem } from "@earendil-works/pi-tui";
+import { Container, Text, SettingsList, wrapTextWithAnsi, type SettingItem } from "@earendil-works/pi-tui";
 import { DynamicBorder, getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import { buildPruneTree, TreeBrowser } from "./tree-browser.js";
 import { normalizeSummaryToolCallRefs, unwrapSummaryForDisplay } from "./summary-refs.js";
 import type { ToolCallIndexer } from "./indexer.js";
+
+const SETTINGS_ROWS = 10;
+const SEARCH_ROWS = 2; // The model picker uses an input and a blank line.
 
 /**
  * Wraps a SettingsList with a border + title, delegating all input handling
@@ -24,15 +27,41 @@ import type { ToolCallIndexer } from "./indexer.js";
  * forward handleInput manually.
  */
 class SettingsOverlay extends Container {
+  private measuredWidth = -1;
+  private height = 0;
+
   constructor(
     title: string,
     private readonly settingsList: SettingsList,
+    private readonly descriptions: string[],
   ) {
     super();
     this.addChild(new DynamicBorder());
     this.addChild(new Text(title, 0, 0));
     this.addChild(settingsList);
     this.addChild(new DynamicBorder());
+  }
+
+  render(width: number): string[] {
+    // Pi centers overlays by rendered height. Measure every possible description
+    // using SettingsList's two-column side margins, only when the width changes.
+    if (this.measuredWidth !== width) {
+      this.measuredWidth = width;
+      const helpWidth = Math.max(1, width - 4);
+      let helpRows = 1;
+      for (const text of this.descriptions) {
+        helpRows = Math.max(helpRows, wrapTextWithAnsi(text, helpWidth).length);
+      }
+      // Two borders + title, list + scroll indicator, help with a blank line
+      // on either side, and the keyboard hint.
+      this.height = 3 + SETTINGS_ROWS + 1 + helpRows + 2 + 1;
+    }
+    const lines = super.render(width);
+    if (lines.length < this.height) {
+      // Pad above the keyboard hint and bottom border. Never clip rendered text.
+      lines.splice(-2, 0, ...Array(this.height - lines.length).fill(""));
+    }
+    return lines;
   }
 
   handleInput(data: string) {
@@ -463,7 +492,7 @@ export function registerCommands(
                 ];
                 return new SettingsList(
                   modelItems,
-                  15,
+                  SETTINGS_ROWS - SEARCH_ROWS,
                   getSettingsListTheme(),
                   (_id: string, newValue: string) => done(newValue),
                   () => done(undefined), // onCancel — ESC closes submenu, returns to parent
@@ -579,7 +608,7 @@ export function registerCommands(
 
           settingsList = new SettingsList(
             items,
-            10,
+            SETTINGS_ROWS,
             getSettingsListTheme(),
             onChange,
             () => closeSettingsOverlay(), // onCancel — close the custom overlay
@@ -593,7 +622,22 @@ export function registerCommands(
           await ctx.ui.custom(
             (_tui, _theme, _keybindings, done) => {
               closeSettingsOverlay = () => done(undefined);
-              return new SettingsOverlay("pruner settings", settingsList);
+              // Include alternate values up front so changing a setting cannot
+              // resize the overlay. Model searches share the same row budget.
+              const descriptions = [
+                ...items.map(item => item.description ?? ""),
+                ...PRUNE_ON_MODES.map(mode => pruneTriggerDescription(mode.value)),
+                ...BATCHING_MODES.map(mode => batchingModeDescription(mode.value)),
+                ...SUMMARIZER_THINKING_LEVELS.map(level => summarizerThinkingDescription(level.value)),
+                ...[true, false].flatMap(on => [
+                  startupNoticeDescription({ ...config, showStartupNotice: on }),
+                  pruneStatusLineDescription({ ...config, showPruneStatusLine: true, showPruneStatusCost: on }),
+                  remindUnprunedCountDescription({ ...config, pruneOn: on ? "agentic-auto" : "on-demand" }),
+                ]),
+                pruneStatusLineDescription({ ...config, showPruneStatusLine: false }),
+                ...availableModels.map(model => model.name || `${model.provider}/${model.id}`),
+              ];
+              return new SettingsOverlay("pruner settings", settingsList, descriptions);
             },
             {
               overlay: true,

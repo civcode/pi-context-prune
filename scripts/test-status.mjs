@@ -16,6 +16,18 @@ after(() => {
 });
 await build({
   entryPoints: ['src/commands.ts', 'src/config.ts', 'src/types.ts'],
+  // Cycling UI values should not launch background writes during test cleanup.
+  // The standalone config entry point still uses the real filesystem.
+  plugins: [{
+    name: 'isolate-settings-ui',
+    setup(builder) {
+      builder.onResolve({ filter: /^\.\/config\.js$/ }, args =>
+        args.importer.endsWith('commands.ts') ? { path: args.path, namespace: 'settings-ui' } : undefined);
+      builder.onLoad({ filter: /.*/, namespace: 'settings-ui' }, () => ({
+        contents: 'export async function saveConfig() {}',
+      }));
+    },
+  }],
   outdir: temp, bundle: true, platform: 'node', format: 'esm',
   external: ['@earendil-works/pi-ai', '@earendil-works/pi-coding-agent', '@earendil-works/pi-tui'],
   outExtension: { '.js': '.mjs' },
@@ -122,4 +134,53 @@ test('stable settings round-trip and invalid intervals default to ten', async ()
   const cfg = await loadConfig();
   assert.equal(cfg.reminderMode, 'stable');
   assert.equal(cfg.reminderInterval, 17);
+});
+
+test('settings keep the frame and keyboard hint fixed while navigating, cycling and searching', async () => {
+  const { initTheme } = await import('@earendil-works/pi-coding-agent');
+  const { registerCommands } = await import(pathToFileURL(join(temp, 'commands.mjs')));
+  initTheme('dark');
+  let handler, overlay;
+  const pi = {
+    registerCommand: (_, command) => { handler = command.handler; },
+    registerMessageRenderer() {},
+  };
+  registerCommands(pi, { value: { ...DEFAULT_CONFIG } }, null, null, () => {}, () => stats);
+  const models = Array.from({ length: 20 }, (_, i) => ({ provider: 'local', id: 'm' + i, name: 'Model ' + i }));
+  await handler('settings', {
+    modelRegistry: { getAvailable: () => models },
+    ui: { custom: factory => { overlay = factory({}, {}, {}, () => {}); }, setStatus() {} },
+  });
+  const down = () => overlay.handleInput('\x1b[B');
+  const render = width => overlay.render(width).map(line => line.replace(/\x1b\[[0-9;]*m/g, ''));
+  for (const width of [60, 42, 60]) {
+    const initial = render(width);
+    const check = () => {
+      const lines = render(width);
+      assert.equal(lines.length, initial.length);
+      assert.equal(lines[1], initial[1]);
+      assert.equal(lines.at(-1), initial.at(-1));
+      assert.match(lines.at(-2), /enter\/space/i);
+      return lines.join(' ');
+    };
+    for (let i = 0; i < 11; i++) {
+      const text = check();
+      if (i === 2) assert.match(text, /standard Unicode icons/);
+      if (i === 4) {
+        for (let mode = 0; mode < 5; mode++) {
+          assert.match(check().replace(/\s+/g, ' '), /cycle through modes\./);
+          overlay.handleInput(' ');
+        }
+      }
+      if (i === 5) {
+        overlay.handleInput('\r');
+        check();
+        overlay.handleInput('z');
+        assert.match(check(), /No matching settings/);
+        overlay.handleInput('\x1b');
+        check();
+      }
+      down();
+    }
+  }
 });
